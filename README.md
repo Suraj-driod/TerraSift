@@ -1,7 +1,7 @@
 # TerraSift
 
 **AI-Powered Waste Detection and Community Reporting System**  
-Suraj Pednekar · **AWS Batch 2** · AWS Symbiosis certification project · 2026
+## Suraj Pednekar · **SDA 2.0 AWS - 09** · ECE  Zeal College of Engineering ##
 
 *Cleaner Environment. Smarter Communities. Real Impact.*
 
