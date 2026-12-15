@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+/\# TerraSift*.txt
+*.pem
+*.key
+.vscode/
+playwright-report/
+test-results/

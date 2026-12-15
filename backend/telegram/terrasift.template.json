@@ -1,0 +1,460 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "TerraSift Telegram waste reporting",
+  "Parameters": {
+    "TelegramTokenParameter": {
+      "Type": "String",
+      "Default": "/terrasift/telegram/bot-token",
+      "AllowedPattern": "/[a-zA-Z0-9_./-]+"
+    },
+    "MaintenanceChatId": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "(-[0-9]+)?"
+    }
+  },
+  "Resources": {
+    "Reports": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "id",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "chat",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "createdAt",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "id",
+            "KeyType": "HASH"
+          }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "ReporterReports",
+            "Projection": {
+              "ProjectionType": "ALL"
+            },
+            "KeySchema": [
+              {
+                "AttributeName": "chat",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "createdAt",
+                "KeyType": "RANGE"
+              }
+            ]
+          }
+        ]
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "Photos": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "IgnorePublicAcls": true,
+          "BlockPublicPolicy": true,
+          "RestrictPublicBuckets": true
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "ExpireReportPhotos",
+              "Status": "Enabled",
+              "Prefix": "photos/",
+              "ExpirationInDays": 30
+            }
+          ]
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "Logs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-telegram"
+        },
+        "RetentionInDays": 7
+      }
+    },
+    "WorkerLogs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-report-worker"
+        },
+        "RetentionInDays": 7
+      }
+    },
+    "FunctionRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "TerraSiftOperations",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-telegram:log-stream:*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TelegramTokenParameter}"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "lambda:InvokeFunction",
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Worker",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "WorkerRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "TerraSiftOperations",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AWS::StackName}-report-worker:log-stream:*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "ssm:GetParameter",
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TelegramTokenParameter}"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem",
+                    "dynamodb:UpdateItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Reports",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "dynamodb:Query",
+                  "Resource": {
+                    "Fn::Sub": "${Reports.Arn}/index/ReporterReports"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:PutObject",
+                    "s3:GetObject"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "${Photos.Arn}/photos/*"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "rekognition:DetectLabels",
+                    "polly:SynthesizeSpeech"
+                  ],
+                  "Resource": "*"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "Bot": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-telegram"
+        },
+        "Runtime": "nodejs24.x",
+        "Handler": "index.webhook",
+        "MemorySize": 128,
+        "Timeout": 28,
+        "Role": {
+          "Fn::GetAtt": [
+            "FunctionRole",
+            "Arn"
+          ]
+        },
+        "Code": {
+          "ZipFile": "const { createHmac, timingSafeEqual } = require('node:crypto');\nconst { telegram, tokenProvider } = (() => {\n    const module = { exports: {} };\n    function telegram(token) {\n  async function call(method, body) {\n    const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {\n      method: 'POST', signal: AbortSignal.timeout(6500),\n      ...(body instanceof FormData ? { body } : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }),\n    });\n    const result = await response.json();\n    if (!response.ok || !result.ok) {\n      const error = new Error('Telegram API request failed');\n      error.safeCode = `${method}:${response.status}`;\n      throw error;\n    }\n    return result.result;\n  }\n  return {\n    send: (chat_id, text, reply_markup) => call('sendMessage', { chat_id, text, reply_markup, link_preview_options: { is_disabled: true } }),\n    photo: (chat_id, photo, caption, reply_markup) => call('sendPhoto', { chat_id, photo, caption, reply_markup }),\n    async document(chat, bytes, filename) {\n      const form = new FormData();\n      form.set('chat_id', chat);\n      form.set('document', new Blob([bytes], { type: 'image/jpeg' }), filename);\n      await call('sendDocument', form);\n    },\n    async answer(callback_query_id, text) {\n      try { await call('answerCallbackQuery', { callback_query_id, text }); }\n      catch (error) { if (error.safeCode !== 'answerCallbackQuery:400') throw error; }\n    },\n    async edit(message, text, reply_markup) {\n      const method = message.photo ? 'editMessageCaption' : 'editMessageText';\n      try {\n        await call(method, { chat_id: message.chat.id, message_id: message.message_id, reply_markup,\n          ...(message.photo ? { caption: text } : { text, link_preview_options: { is_disabled: true } }),\n        });\n      } catch (error) {\n        if (error.safeCode !== `${method}:400`) throw error;\n      }\n    },\n    username: async () => (await call('getMe')).username,\n    webhookInfo: () => call('getWebhookInfo'),\n    setWebhook: (url, secret_token) => call('setWebhook', { url, secret_token, max_connections: 1, allowed_updates: ['message', 'callback_query'] }),\n    setCommands: maintenanceChat => Promise.all([\n      call('setMyCommands', {\n        scope: { type: 'all_private_chats' },\n        commands: [\n          { command: 'start', description: '\ud83d\udcf8 Start reporting waste' },\n          { command: 'myreports', description: '\ud83d\udccb View your recent waste reports' },\n          { command: 'status', description: '\ud83d\udccd Choose a report and check its status' },\n          { command: 'help', description: '\ud83d\udcd6 User guide and reporting tips' },\n          { command: 'voice', description: '\ud83d\udd0a Hear a report status' },\n        ],\n      }),\n      call('setChatMenuButton', { menu_button: { type: 'commands' } }),\n      ...(maintenanceChat ? [call('setMyCommands', {\n        scope: { type: 'chat', chat_id: maintenanceChat },\n        commands: [\n          { command: 'teamhelp', description: '\ud83e\uddf9 How to handle waste reports' },\n          { command: 'setstatus', description: '\ud83d\udea7 Update a report by ID' },\n          { command: 'teamid', description: '\ud83d\udccb Show the maintenance group ID' },\n        ],\n      })] : []),\n    ]),\n    async downloadPhoto(file_id) {\n      const { file_path, file_size } = await call('getFile', { file_id });\n      if (file_size > 5 * 1024 * 1024) return null;\n      const response = await fetch(`https://api.telegram.org/file/bot${token}/${file_path}`, { signal: AbortSignal.timeout(6500) });\n      if (!response.ok) throw new Error('Telegram file download failed');\n      const bytes = Buffer.from(await response.arrayBuffer());\n      return bytes.length <= 5 * 1024 * 1024 && bytes[0] === 0xff && bytes[1] === 0xd8 ? bytes : null;\n    },\n    async voice(chat, bytes) {\n      const form = new FormData();\n      form.set('chat_id', chat);\n      form.set('voice', new Blob([bytes], { type: 'audio/mpeg' }), 'status.mp3');\n      await call('sendVoice', form);\n    },\n  };\n}\n\nfunction tokenProvider() {\n  const { SSMClient, GetParameterCommand } = require('@aws-sdk/client-ssm');\n  const ssm = new SSMClient({ maxAttempts: 2 });\n  let cachedToken;\n  let expires = 0;\n  return async () => {\n    if (Date.now() >= expires) {\n      const response = await ssm.send(new GetParameterCommand({ Name: process.env.TOKEN_PARAMETER, WithDecryption: true }));\n      const value = response.Parameter.Value;\n      if (!/^\\d+:[\\w-]+$/.test(value)) throw new Error('Invalid bot token');\n      cachedToken = value;\n      expires = Date.now() + 60_000;\n    }\n    return cachedToken;\n  };\n}\n\nmodule.exports = { telegram, tokenProvider };\n\n    return module.exports;\n  })();\nconst OK = { statusCode: 200, body: 'OK' };\n\nfunction webhookSecret(token) {\n  return createHmac('sha256', token).update('terrasift-telegram-webhook-v1').digest('hex');\n}\n\nfunction authorized(header, expected) {\n  const actual = Buffer.from(header || '');\n  const target = Buffer.from(expected);\n  return actual.length === target.length && timingSafeEqual(actual, target);\n}\n\nfunction createWebhook({ tokenProvider, telegram, enqueue, webhookUrl, maintenanceChat }) {\n  return async function webhook(event) {\n    try {\n      if (event.routeKey === 'GET /health' && event.requestContext?.http?.method === 'GET') {\n        return {\n          statusCode: 200,\n          headers: { 'content-type': 'application/json' },\n          body: JSON.stringify({ service: 'terrasift', status: 'ok' }),\n        };\n      }\n      if (!event.requestContext && event.action === 'configureWebhook') {\n        const url = webhookUrl || event.url;\n        const token = await tokenProvider();\n        const bot = telegram(token);\n        const current = await bot.webhookInfo();\n        if (current.url && current.url !== url && event.replaceExisting !== true) {\n          return { configured: false, reason: 'This bot already has a different webhook.' };\n        }\n        await bot.setWebhook(url, webhookSecret(token));\n        const [, info] = await Promise.all([bot.setCommands(maintenanceChat), bot.webhookInfo()]);\n        return { configured: true, pendingUpdates: info.pending_update_count };\n      }\n      const header = Object.entries(event.headers || {}).find(([key]) => key.toLowerCase() === 'x-telegram-bot-api-secret-token')?.[1];\n      if (!header || !/^[\\da-f]{64}$/.test(header)) return { statusCode: 403, body: 'Forbidden' };\n      const token = await tokenProvider();\n      if (!authorized(header, webhookSecret(token))) return { statusCode: 403, body: 'Forbidden' };\n      let update;\n      try {\n        const body = event.isBase64Encoded ? Buffer.from(event.body || '', 'base64').toString() : event.body;\n        update = JSON.parse(body);\n      } catch { return { statusCode: 400, body: 'Invalid JSON' }; }\n      if ((update?.message || update?.callback_query) && Number.isSafeInteger(update.update_id)) {\n        if (update.callback_query) update.receivedAt = Math.floor(Date.now() / 1000);\n        await enqueue(update);\n      }\n      return OK;\n    } catch (error) {\n      console.error('TerraSift operation failed', error.name, error.safeCode || error.$metadata?.httpStatusCode || '');\n      if (!event.requestContext) throw new Error('Webhook setup failed. Check the Lambda logs for the operation code.');\n      return { statusCode: 500, body: 'Retry later' };\n    }\n  };\n}\n\nlet webhookHandler;\nexports.webhook = event => {\n  if (!webhookHandler) {\n    const { LambdaClient, InvokeCommand } = require('@aws-sdk/client-lambda');\n    const lambda = new LambdaClient({ maxAttempts: 2 });\n    webhookHandler = createWebhook({\n      tokenProvider: tokenProvider(), telegram, webhookUrl: process.env.WEBHOOK_URL, maintenanceChat: process.env.MAINTENANCE_CHAT,\n      enqueue: async update => {\n        const response = await lambda.send(new InvokeCommand({\n          FunctionName: process.env.WORKER, InvocationType: 'Event', Payload: Buffer.from(JSON.stringify(update)),\n        }));\n        if (response.StatusCode !== 202) throw new Error('Worker did not accept the update');\n      },\n    });\n  }\n  return webhookHandler(event);\n};\nexports.createWebhook = createWebhook;\nexports.webhookSecret = webhookSecret;\n"
+        },
+        "Environment": {
+          "Variables": {
+            "WORKER": {
+              "Ref": "Worker"
+            },
+            "TOKEN_PARAMETER": {
+              "Ref": "TelegramTokenParameter"
+            },
+            "WEBHOOK_URL": {
+              "Fn::Sub": "${Api.ApiEndpoint}/telegram"
+            },
+            "MAINTENANCE_CHAT": {
+              "Ref": "MaintenanceChatId"
+            }
+          }
+        }
+      },
+      "DependsOn": "Logs"
+    },
+    "Worker": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-report-worker"
+        },
+        "Runtime": "nodejs24.x",
+        "Handler": "index.worker",
+        "MemorySize": 256,
+        "Timeout": 60,
+        "Role": {
+          "Fn::GetAtt": [
+            "WorkerRole",
+            "Arn"
+          ]
+        },
+        "Code": {
+          "ZipFile": "const { telegram, tokenProvider } = (() => {\n    const module = { exports: {} };\n    function telegram(token) {\n  async function call(method, body) {\n    const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {\n      method: 'POST', signal: AbortSignal.timeout(6500),\n      ...(body instanceof FormData ? { body } : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }),\n    });\n    const result = await response.json();\n    if (!response.ok || !result.ok) {\n      const error = new Error('Telegram API request failed');\n      error.safeCode = `${method}:${response.status}`;\n      throw error;\n    }\n    return result.result;\n  }\n  return {\n    send: (chat_id, text, reply_markup) => call('sendMessage', { chat_id, text, reply_markup, link_preview_options: { is_disabled: true } }),\n    photo: (chat_id, photo, caption, reply_markup) => call('sendPhoto', { chat_id, photo, caption, reply_markup }),\n    async document(chat, bytes, filename) {\n      const form = new FormData();\n      form.set('chat_id', chat);\n      form.set('document', new Blob([bytes], { type: 'image/jpeg' }), filename);\n      await call('sendDocument', form);\n    },\n    async answer(callback_query_id, text) {\n      try { await call('answerCallbackQuery', { callback_query_id, text }); }\n      catch (error) { if (error.safeCode !== 'answerCallbackQuery:400') throw error; }\n    },\n    async edit(message, text, reply_markup) {\n      const method = message.photo ? 'editMessageCaption' : 'editMessageText';\n      try {\n        await call(method, { chat_id: message.chat.id, message_id: message.message_id, reply_markup,\n          ...(message.photo ? { caption: text } : { text, link_preview_options: { is_disabled: true } }),\n        });\n      } catch (error) {\n        if (error.safeCode !== `${method}:400`) throw error;\n      }\n    },\n    username: async () => (await call('getMe')).username,\n    webhookInfo: () => call('getWebhookInfo'),\n    setWebhook: (url, secret_token) => call('setWebhook', { url, secret_token, max_connections: 1, allowed_updates: ['message', 'callback_query'] }),\n    setCommands: maintenanceChat => Promise.all([\n      call('setMyCommands', {\n        scope: { type: 'all_private_chats' },\n        commands: [\n          { command: 'start', description: '\ud83d\udcf8 Start reporting waste' },\n          { command: 'myreports', description: '\ud83d\udccb View your recent waste reports' },\n          { command: 'status', description: '\ud83d\udccd Choose a report and check its status' },\n          { command: 'help', description: '\ud83d\udcd6 User guide and reporting tips' },\n          { command: 'voice', description: '\ud83d\udd0a Hear a report status' },\n        ],\n      }),\n      call('setChatMenuButton', { menu_button: { type: 'commands' } }),\n      ...(maintenanceChat ? [call('setMyCommands', {\n        scope: { type: 'chat', chat_id: maintenanceChat },\n        commands: [\n          { command: 'teamhelp', description: '\ud83e\uddf9 How to handle waste reports' },\n          { command: 'setstatus', description: '\ud83d\udea7 Update a report by ID' },\n          { command: 'teamid', description: '\ud83d\udccb Show the maintenance group ID' },\n        ],\n      })] : []),\n    ]),\n    async downloadPhoto(file_id) {\n      const { file_path, file_size } = await call('getFile', { file_id });\n      if (file_size > 5 * 1024 * 1024) return null;\n      const response = await fetch(`https://api.telegram.org/file/bot${token}/${file_path}`, { signal: AbortSignal.timeout(6500) });\n      if (!response.ok) throw new Error('Telegram file download failed');\n      const bytes = Buffer.from(await response.arrayBuffer());\n      return bytes.length <= 5 * 1024 * 1024 && bytes[0] === 0xff && bytes[1] === 0xd8 ? bytes : null;\n    },\n    async voice(chat, bytes) {\n      const form = new FormData();\n      form.set('chat_id', chat);\n      form.set('voice', new Blob([bytes], { type: 'audio/mpeg' }), 'status.mp3');\n      await call('sendVoice', form);\n    },\n  };\n}\n\nfunction tokenProvider() {\n  const { SSMClient, GetParameterCommand } = require('@aws-sdk/client-ssm');\n  const ssm = new SSMClient({ maxAttempts: 2 });\n  let cachedToken;\n  let expires = 0;\n  return async () => {\n    if (Date.now() >= expires) {\n      const response = await ssm.send(new GetParameterCommand({ Name: process.env.TOKEN_PARAMETER, WithDecryption: true }));\n      const value = response.Parameter.Value;\n      if (!/^\\d+:[\\w-]+$/.test(value)) throw new Error('Invalid bot token');\n      cachedToken = value;\n      expires = Date.now() + 60_000;\n    }\n    return cachedToken;\n  };\n}\n\nmodule.exports = { telegram, tokenProvider };\n\n    return module.exports;\n  })();\nconst { createWorker, classify } = (() => {\n    const module = { exports: {} };\n    const statusLabels = {\n  awaiting_location: '\ud83d\udccd Awaiting location',\n  open: '\ud83d\udd34 Open',\n  assigned: '\ud83d\udc77 Assigned to Team',\n  in_progress: '\ud83d\udea7 In Progress',\n  resolved: '\u2705 Resolved',\n};\nconst reportId = /^(?:TS-\\d{1,20}|WTA-[A-Z0-9]{6,12})$/;\nconst guide = '\ud83d\udcd6 TerraSift User Guide\\n\\n\ud83d\udcf8 Send a clear photo of the waste area, or describe the issue in text.\\n\\n\ud83d\udccd Share a map pin, type a landmark, or tap Skip Location when prompted.\\n\\n\ud83d\udccb Use /myreports to find your reports, /status to view a timeline, or /voice to hear an update.\\n\\n\ud83c\udf31 Take photos from a safe spot and keep people\u2019s faces and private details out of the frame.';\nconst teamGuide = '\ud83e\uddf9 TerraSift Maintenance\\n\\nTap In Progress when cleanup is underway and Resolved when it is complete. TerraSift updates the card and messages the reporter.\\n\\nTap Full-Size Photo to download the stored image. To update a report by ID, use /setstatus WTA-ABC123 in_progress or /setstatus WTA-ABC123 resolved.';\nconst button = (text, callback_data) => ({ text, callback_data });\nconst keyboard = (...inline_keyboard) => ({ inline_keyboard });\nconst reportButtons = (reports, action) => keyboard(...reports.map(report => [button(`${report.id} \u00b7 ${statusLabels[report.status]}`, `report:${action}:${report.id}`)]));\n\nfunction classify(labels) {\n  const names = new Set(labels.map(name => name.toLowerCase()));\n  const materials = [\n    ['Plastic', ['plastic', 'plastic bottle', 'plastic bag']], ['Paper', ['paper', 'cardboard', 'newspaper']],\n    ['Metal', ['metal', 'tin can', 'aluminum can']], ['Glass', ['glass bottle', 'glass jar']], ['Organic', ['food waste', 'compost']],\n  ].filter(([, candidates]) => candidates.some(name => names.has(name)));\n  if (materials.length > 1) return 'Mixed materials (AI estimate)';\n  if (materials.length === 1) return `${materials[0][0]} (AI estimate)`;\n  return ['garbage', 'trash', 'waste', 'litter', 'rubbish'].some(name => names.has(name)) ? 'General waste (AI estimate)' : 'Needs review';\n}\n\nfunction assess(description, detected) {\n  const input = [description, ...detected].join(' ');\n  const high = /\\boverflow\\w*\\b|\\billegal dumping\\b|\\bopen dumping\\b|\\bblocked (road|entrance|drain)\\b|\\bsharp (glass|metal)\\b/i.test(input);\n  let type = classify(detected);\n  if (/\\boverflow\\w*\\b|\\bfull (bin|dustbin)\\b/i.test(input)) type = 'Overflowing bin';\n  else if (/\\b(illegal|open) dumping\\b|\\bstreet garbage\\b/i.test(input)) type = 'Open dumping / street garbage';\n  return { wasteType: type, priority: high ? 'High' : 'Medium' };\n}\n\nfunction date(iso, includeTime = false) {\n  return new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', ...(includeTime && { timeStyle: 'short' }) }).format(new Date(iso));\n}\n\nfunction displayLocation(location) {\n  if (!location) return 'Not provided';\n  const coordinates = location.match(/^(-?\\d+\\.\\d+),\\s*(-?\\d+\\.\\d+)$/);\n  return coordinates ? `https://maps.google.com/?q=${coordinates[1]},${coordinates[2]}` : location;\n}\n\nconst priority = report => `${report.priority === 'High' ? '\ud83d\udd34' : '\ud83d\udfe1'} ${report.priority || 'Medium'}`;\nfunction reportDetails(report) {\n  return `\ud83d\uddd1 Waste Type: ${report.wasteType}\\n\u26a1 Priority: ${priority(report)}\\n\ud83d\udccd Location: ${displayLocation(report.location)}\\n\ud83d\udccc Status: ${statusLabels[report.status]}`;\n}\n\nfunction statusCard(report) {\n  const history = [`\u2022 ${date(report.createdAt, true)} \u2014 ${statusLabels.open}`];\n  for (const item of report.history || []) {\n    const [iso, status] = item.split('|');\n    history.push(`\u2022 ${date(iso, true)} \u2014 ${statusLabels[status]}`);\n  }\n  if (!report.history?.length && report.status !== 'open') history.push(`\u2022 ${statusLabels[report.status]}`);\n  return `\ud83d\udccb Report Status: ${report.id}\\n\\n${reportDetails(report)}\\n\ud83d\udd52 Reported: ${date(report.createdAt, true)}\\n\\nTimeline\\n${history.slice(-12).join('\\n')}\\n\\nStatus updates are sent as maintenance progresses.`;\n}\n\nfunction teamCard(report) {\n  return `\ud83d\udea8 NEW WASTE REPORT\\n#${report.id}\\n\\n${reportDetails(report)}\\n\ud83d\udc64 Reporter: ${report.reporter || 'Telegram user'}` +\n    (report.description ? `\\n\ud83d\udcdd Details: ${report.description.slice(0, 240)}` : '') +\n    (report.status !== 'resolved' ? '\\n\\n\ud83d\udc47 Tap below to dispatch or resolve.' : '');\n}\n\nfunction teamButtons(report) {\n  const rows = [];\n  if (report.status !== 'resolved') rows.push([\n    button('\ud83d\udea7 In Progress', `team:in_progress:${report.id}`), button('\u2705 Resolved', `team:resolved:${report.id}`),\n  ]);\n  if (report.photoKey) rows.push([button('\ud83d\udcce Full-Size Photo', `team:photo:${report.id}`)]);\n  return keyboard(...rows);\n}\n\nfunction statusUpdate(report) {\n  const note = report.status === 'resolved' ? '\ud83c\udf31 Thank you for keeping our city clean and green!' :\n    report.status === 'in_progress' ? 'A crew is being dispatched to handle the cleanup.' : '';\n  return `\ud83d\udce2 Status Update on your Report\\n#${report.id}\\n\\nStatus is now: ${statusLabels[report.status]}\\nWaste Type: ${report.wasteType}\\nUpdated by Civic Maintenance Team.${note && `\\n\\n${note}`}`;\n}\n\nfunction createWorker({ aws, telegram, maintenanceChat = '' }) {\n  async function showReport(bot, chat, report, action) {\n    if (report?.chat !== chat) { await bot.send(chat, '\u26a0\ufe0f Report not found. Check the ID in your confirmation.'); return; }\n    if (action === 'voice') {\n      await bot.voice(chat, await aws.speech(`${report.id}. ${statusLabels[report.status]}. Waste type: ${report.wasteType}. Priority: ${report.priority || 'Medium'}.`));\n    } else await bot.send(chat, statusCard(report));\n  }\n\n  async function showRecent(bot, chat, action) {\n    const reports = await aws.recent(chat);\n    if (!reports.length) {\n      await bot.send(chat, '\ud83d\udccb Your Recent Reports\\n\\nSend a waste photo or description to create your first report.');\n      return;\n    }\n    const heading = action === 'voice' ? '\ud83d\udd0a Choose a report to hear its status' : `\ud83d\udccb Your Recent Reports (${reports.length})`;\n    const list = reports.map(report => `\u2022 ${report.id} \u2014 ${statusLabels[report.status]} (${report.wasteType}, ${date(report.createdAt)})`).join('\\n');\n    await bot.send(chat, `${heading}\\n\\n${list}\\n\\nTap a report below.`, reportButtons(reports, action));\n  }\n\n  async function publish(report, bot) {\n    const { id, chat } = report;\n    let dispatched = report.teamNotified;\n    if (maintenanceChat && !dispatched) {\n      const card = teamCard(report);\n      const buttons = teamButtons(report);\n      if (report.telegramPhoto) {\n        try { await bot.photo(maintenanceChat, report.telegramPhoto, card, buttons); }\n        catch (error) {\n          if (error.safeCode !== 'sendPhoto:400') throw error;\n          await bot.send(maintenanceChat, card, buttons);\n        }\n      } else await bot.send(maintenanceChat, card, buttons);\n      await aws.mark(id, 'teamNotified');\n      dispatched = true;\n    }\n    if (!report.confirmed) {\n      await bot.send(chat, [\n        dispatched ? '\u2705 Report Created & Dispatched!' : '\u2705 Report Created!',\n        `\ud83c\udd94 Report ID: ${id}\\n${reportDetails(report)}`,\n        dispatched ? 'Civic maintenance teams have been alerted! Check progress anytime with /myreports.' : 'Check progress anytime with /myreports.',\n      ].join('\\n\\n'));\n      await aws.mark(id, 'confirmed');\n    }\n  }\n\n  async function finish(report, location, order, bot) {\n    if (!await aws.finishDraft(report.id, location, order)) return;\n    await publish({ ...report, location, status: 'open' }, bot);\n  }\n\n  async function updateStatus(id, status, order, time, bot, message) {\n    const report = await aws.get(id);\n    if (!report || report.status === 'awaiting_location') return;\n    const retry = report.statusUpdate === order;\n    if (report.status === 'resolved' && status === 'in_progress' && message) return;\n    if (!retry && (report.status === status || !await aws.setStatus(id, status, order, `${time}|${status}`))) return;\n    const updated = { ...report, status };\n    if (report.statusNotified !== order) {\n      await bot.send(report.chat, statusUpdate(updated));\n      await aws.markStatusNotified(id, order);\n    }\n    if (message) await bot.edit(message, teamCard(updated), teamButtons(updated));\n    else await bot.send(maintenanceChat, `\ud83d\udccc ${id} \u2014 ${statusLabels[status]}`);\n  }\n\n  async function process(update, bot) {\n    const callback = update.callback_query;\n    const message = callback?.message || update.message;\n    if (!message?.chat || !Number.isSafeInteger(update.update_id) || (!callback && message.from?.is_bot)) return;\n    const chat = String(message.chat.id);\n    const seconds = update.receivedAt ?? message.date;\n    const order = `${seconds}${String(update.update_id).padStart(12, '0')}`;\n    const time = new Date(seconds * 1000).toISOString();\n    if (callback) {\n      const [scope, action, id] = (callback.data || '').split(':');\n      await bot.answer(callback.id);\n      if (!reportId.test(id || '')) return;\n      if (scope === 'report' && message.chat.type === 'private' && ['status', 'voice'].includes(action)) {\n        await showReport(bot, chat, await aws.get(id), action);\n      } else if (scope === 'team' && chat === maintenanceChat) {\n        if (['in_progress', 'resolved'].includes(action)) await updateStatus(id, action, order, time, bot, message);\n        if (action === 'photo') {\n          const report = await aws.get(id);\n          if (!report?.photoKey || report.status === 'awaiting_location') return;\n          const photo = await aws.loadPhoto(report.photoKey);\n          if (photo) await bot.document(chat, photo, `${id}.jpg`);\n          else await bot.send(chat, `\ud83d\udcce The stored photo for ${id} has expired.`);\n        }\n      } else if (scope === 'location' && message.chat.type === 'private') {\n        const report = await aws.get(id);\n        if (report?.chat !== chat) return;\n        if (action === 'skip') await finish(report, '', order, bot);\n        if (action === 'landmark' && report.status === 'awaiting_location') {\n          await bot.send(chat, `\ud83d\udccd Landmark / Address\\n\\nType the street, area or nearby landmark for ${id}.\\nExample: Near City Hospital Main Gate`);\n        }\n      }\n      return;\n    }\n\n    const text = message.text?.trim() || '';\n    const [rawCommand, ...args] = text.split(/\\s+/);\n    const [command, targetBot] = rawCommand.toLowerCase().split('@');\n    if (targetBot && command.startsWith('/') && targetBot !== (await bot.username()).toLowerCase()) return;\n    const send = (body, buttons) => bot.send(chat, body, buttons);\n    const idArg = (args[0] || '').toUpperCase();\n    if (['group', 'supergroup'].includes(message.chat.type) && command === '/teamid') {\n      await send(`Maintenance chat ID: ${chat}`);\n      return;\n    }\n    if (chat === maintenanceChat && command === '/teamhelp') { await send(teamGuide); return; }\n    if (chat === maintenanceChat && command === '/setstatus') {\n      const status = args[1]?.toLowerCase();\n      if (reportId.test(idArg) && status !== 'awaiting_location' && Object.hasOwn(statusLabels, status)) await updateStatus(idArg, status, order, time, bot);\n      else await send('Use /setstatus WTA-ABC123 in_progress or resolved.');\n      return;\n    }\n    if (message.chat.type !== 'private') return;\n    if (command === '/start') { await send(`\ud83c\udf31 Welcome to TerraSift!\\n\\n${guide}`); return; }\n    if (['/help', '/guide'].includes(command)) { await send(guide); return; }\n    if (command === '/myreports') {\n      await showRecent(bot, chat, 'status');\n      return;\n    }\n    if (['/status', '/voice'].includes(command)) {\n      const action = command.slice(1);\n      if (!idArg) await showRecent(bot, chat, action);\n      else await showReport(bot, chat, reportId.test(idArg) && await aws.get(idArg), action);\n      return;\n    }\n    if (command === '/location') {\n      if (!idArg) { await send(`\u26a0\ufe0f Please provide a report ID. Example: ${command} WTA-ABC123`); return; }\n      const report = reportId.test(idArg) && await aws.get(idArg);\n      if (report?.chat !== chat) { await send('\u26a0\ufe0f Report not found. Check the ID in your confirmation.'); return; }\n      const location = args.slice(1).join(' ').slice(0, 300);\n      if (!location) { await send(`Use /location ${idArg} Hostel main gate.`); return; }\n      if (report.status === 'awaiting_location') await finish(report, location, order, bot);\n      else if (await aws.setLocation(report.id, location, order)) {\n        await send(statusCard({ ...report, location }));\n        if (maintenanceChat) await bot.send(maintenanceChat, `\ud83d\udccd ${report.id} location updated: ${displayLocation(location)}`);\n      }\n      return;\n    }\n    if (command.startsWith('/')) { await send('Use /help for TerraSift\u2019s reporting guide.'); return; }\n    const photo = message.photo?.at(-1);\n    const replyText = message.reply_to_message?.text || '';\n    if (message.location || (text && !photo && !text.includes('|'))) {\n      const replyId = replyText.match(/\\b(?:TS-\\d{1,20}|WTA-[A-Z0-9]{6,12})\\b/)?.[0];\n      const target = replyId ? await aws.get(replyId) : await aws.pending(chat);\n      if (target?.chat === chat && (target.status === 'awaiting_location' || target.locationUpdate === order)) {\n        const pin = message.location;\n        const location = pin ? `${pin.latitude.toFixed(6)}, ${pin.longitude.toFixed(6)}` : text.slice(0, 300);\n        await finish(target, location, order, bot);\n        return;\n      }\n      if (message.location && target?.chat === chat && replyId) {\n        const location = `${message.location.latitude.toFixed(6)}, ${message.location.longitude.toFixed(6)}`;\n        if (await aws.setLocation(target.id, location, order)) {\n          await send(statusCard({ ...target, location }));\n          if (maintenanceChat) await bot.send(maintenanceChat, `\ud83d\udccd ${target.id} location updated: ${displayLocation(location)}`);\n        }\n        return;\n      }\n      if (message.location) { await send('\ud83d\udccd Send a waste photo or description first, then share the map pin.'); return; }\n    }\n    if (!photo && !text) { await send('\ud83d\udcf8 Send a waste photo or a text description.'); return; }\n    if (photo?.file_size > 5 * 1024 * 1024) { await send('Please send a photo under 5 MB.'); return; }\n    const id = `WTA-${update.update_id.toString(36).toUpperCase().padStart(6, '0')}`;\n    let report = await aws.get(id);\n    if (report && report.chat !== chat) return;\n    if (!report) {\n      const content = (message.caption || text).trim();\n      const split = content.indexOf('|');\n      const description = (split < 0 ? content : content.slice(0, split)).trim().slice(0, 1500);\n      const location = (split < 0 ? '' : content.slice(split + 1)).trim().slice(0, 300);\n      const reporter = [message.from?.first_name, message.from?.last_name].filter(Boolean).join(' ').slice(0, 100) || 'Telegram user';\n      report = { id, chat, reporter, description, location, status: location ? 'open' : 'awaiting_location', createdAt: new Date(message.date * 1000).toISOString() };\n      let detected = [];\n      if (photo) {\n        await send('\ud83d\udcf8 Photo received! Analyzing waste type with AI\u2026');\n        const bytes = await bot.downloadPhoto(photo.file_id);\n        if (!bytes) { await send('Please send a JPEG photo under 5 MB.'); return; }\n        report.photoKey = `photos/${id}.jpg`;\n        report.telegramPhoto = photo.file_id;\n        await aws.savePhoto(report.photoKey, bytes);\n        try { detected = await aws.labels(report.photoKey); }\n        catch (error) {\n          if (!['AccessDeniedException', 'InvalidImageFormatException', 'InvalidS3ObjectException'].includes(error.name)) throw error;\n          console.warn('TerraSift image classification unavailable', error.name);\n        }\n      }\n      Object.assign(report, assess(description, detected), { detected: detected.slice(0, 6).join(', ') });\n      if (!await aws.create(report)) report = await aws.get(id);\n    }\n    if (report.status === 'awaiting_location') {\n      await aws.savePending(chat, id, order);\n      if (report.prompted) return;\n      const heading = photo ? '\ud83e\udd16 AI Analysis Complete!' : '\ud83d\udcdd Waste Report Draft';\n      await send(`${heading}\\n\\n\ud83c\udd94 Report ID: ${id}\\n\ud83d\uddd1 Waste Type: ${report.wasteType}\\n\u26a1 Priority: ${priority(report)}${report.detected ? `\\n\ud83d\udd0d Detected: ${report.detected}` : ''}\\n\\n\ud83d\udccd Share a map pin using the paperclip \u2192 Location, type a landmark, or skip.`, keyboard([\n        button('\ud83d\udccd Landmark / Address', `location:landmark:${id}`), button('\u23ed Skip Location', `location:skip:${id}`),\n      ]));\n      await aws.mark(id, 'prompted');\n      return;\n    }\n    if (photo && !report.confirmed) await send(`\ud83e\udd16 AI Analysis Complete!\\n\\n\ud83c\udd94 Report ID: ${id}\\n\ud83d\uddd1 Waste Type: ${report.wasteType}\\n\u26a1 Priority: ${priority(report)}${report.detected ? `\\n\ud83d\udd0d Detected: ${report.detected}` : ''}`);\n    await publish(report, bot);\n  }\n\n  return async function worker(update) {\n    try { await process(update, telegram(await aws.token())); }\n    catch (error) {\n      console.error('TerraSift report processing failed', error.name, error.safeCode || error.$metadata?.httpStatusCode || '');\n      throw new Error('TerraSift report processing failed');\n    }\n  };\n}\n\nmodule.exports = { createWorker, classify };\n\n    return module.exports;\n  })();\n\nfunction awsServices() {\n  const { DynamoDBClient, GetItemCommand, PutItemCommand, QueryCommand, UpdateItemCommand } = require('@aws-sdk/client-dynamodb');\n  const { S3Client, GetObjectCommand, PutObjectCommand } = require('@aws-sdk/client-s3');\n  const { RekognitionClient, DetectLabelsCommand } = require('@aws-sdk/client-rekognition');\n  const { PollyClient, SynthesizeSpeechCommand } = require('@aws-sdk/client-polly');\n  const db = new DynamoDBClient({ maxAttempts: 2 });\n  const s3 = new S3Client({ maxAttempts: 2 });\n  const rekognition = new RekognitionClient({ maxAttempts: 2 });\n  const polly = new PollyClient({ maxAttempts: 2 });\n  const { TABLE, BUCKET } = process.env;\n  async function conditional(command) {\n    try { await db.send(command); return true; }\n    catch (error) { if (error.name === 'ConditionalCheckFailedException') return false; throw error; }\n  }\n  const key = id => ({ TableName: TABLE, Key: { id: { S: id } } });\n  function decode(item) {\n    return Object.fromEntries(Object.entries(item).map(([name, attr]) => [name, attr.S ?? attr.BOOL ?? attr.N ?? attr.L?.map(entry => entry.S)]));\n  }\n  async function get(id) {\n    const { Item } = await db.send(new GetItemCommand({ ...key(id), ConsistentRead: true }));\n    return Item && decode(Item);\n  }\n  async function updateField(id, field, value, orderField, order) {\n    return conditional(new UpdateItemCommand({\n      ...key(id), UpdateExpression: 'SET #field = :value, #order = :order',\n      ConditionExpression: 'attribute_exists(id) AND (attribute_not_exists(#order) OR #order <= :order)',\n      ExpressionAttributeNames: { '#field': field, '#order': orderField },\n      ExpressionAttributeValues: { ':value': { S: value }, ':order': { N: String(order) } },\n    }));\n  }\n  return {\n    token: tokenProvider(),\n    get,\n    async recent(chat) {\n      const reports = [];\n      let start;\n      do {\n        const response = await db.send(new QueryCommand({\n          TableName: TABLE, IndexName: 'ReporterReports', KeyConditionExpression: '#chat = :chat',\n          FilterExpression: '#state <> :draft', ExpressionAttributeNames: { '#chat': 'chat', '#state': 'status' },\n          ExpressionAttributeValues: { ':chat': { S: chat }, ':draft': { S: 'awaiting_location' } },\n          ScanIndexForward: false, Limit: 12, ExclusiveStartKey: start,\n        }));\n        reports.push(...(response.Items || []).map(decode));\n        start = response.LastEvaluatedKey;\n      } while (start && reports.length < 8);\n      return reports.slice(0, 8);\n    },\n    async pending(chat) {\n      const pointer = await get(`DRAFT#${chat}`);\n      return pointer ? get(pointer.reportId) : undefined;\n    },\n    savePending: (chat, id, order) => conditional(new PutItemCommand({\n      TableName: TABLE, Item: { id: { S: `DRAFT#${chat}` }, reportId: { S: id }, eventOrder: { N: order } },\n      ConditionExpression: 'attribute_not_exists(eventOrder) OR eventOrder <= :order',\n      ExpressionAttributeValues: { ':order': { N: order } },\n    })),\n    finishDraft: (id, location, order) => conditional(new UpdateItemCommand({\n      ...key(id), UpdateExpression: 'SET #state = :open, #place = :place, locationUpdate = :order',\n      ConditionExpression: '#state = :draft OR (#state = :open AND locationUpdate = :order)',\n      ExpressionAttributeNames: { '#state': 'status', '#place': 'location' },\n      ExpressionAttributeValues: { ':place': { S: location }, ':order': { N: order }, ':draft': { S: 'awaiting_location' }, ':open': { S: 'open' } },\n    })),\n    create: report => conditional(new PutItemCommand({\n      TableName: TABLE, ConditionExpression: 'attribute_not_exists(id)',\n      Item: Object.fromEntries(Object.entries(report).map(([name, value]) => [name, { S: value }])),\n    })),\n    mark: (id, field) => db.send(new UpdateItemCommand({\n      ...key(id), UpdateExpression: 'SET #field = :done', ConditionExpression: 'attribute_exists(id)',\n      ExpressionAttributeNames: { '#field': field }, ExpressionAttributeValues: { ':done': { BOOL: true } },\n    })),\n    setLocation: (id, value, order) => updateField(id, 'location', value, 'locationUpdate', order),\n    setStatus: (id, value, order, history) => conditional(new UpdateItemCommand({\n      ...key(id), UpdateExpression: 'SET #state = :value, statusUpdate = :order, #history = list_append(if_not_exists(#history, :empty), :event)',\n      ConditionExpression: 'attribute_exists(id) AND #state <> :value AND (attribute_not_exists(statusUpdate) OR statusUpdate < :order)',\n      ExpressionAttributeNames: { '#state': 'status', '#history': 'history' },\n      ExpressionAttributeValues: { ':value': { S: value }, ':order': { N: order }, ':empty': { L: [] }, ':event': { L: [{ S: history }] } },\n    })),\n    markStatusNotified: (id, order) => conditional(new UpdateItemCommand({\n      ...key(id), UpdateExpression: 'SET statusNotified = :order', ConditionExpression: 'statusUpdate = :order',\n      ExpressionAttributeValues: { ':order': { N: order } },\n    })),\n    savePhoto: (Key, Body) => s3.send(new PutObjectCommand({ Bucket: BUCKET, Key, Body, ContentType: 'image/jpeg' })),\n    async loadPhoto(Key) {\n      try {\n        const result = await s3.send(new GetObjectCommand({ Bucket: BUCKET, Key }));\n        return await result.Body.transformToByteArray();\n      } catch (error) {\n        if (error.name === 'NoSuchKey') return null;\n        throw error;\n      }\n    },\n    async labels(Name) {\n      const result = await rekognition.send(new DetectLabelsCommand({\n        Image: { S3Object: { Bucket: BUCKET, Name } }, MaxLabels: 20, MinConfidence: 75,\n      }));\n      return (result.Labels || []).map(label => label.Name);\n    },\n    async speech(Text) {\n      const result = await polly.send(new SynthesizeSpeechCommand({ Text, OutputFormat: 'mp3', VoiceId: 'Joanna', Engine: 'standard' }));\n      return await result.AudioStream.transformToByteArray();\n    },\n  };\n}\n\nlet workerHandler;\nexports.worker = update => {\n  workerHandler ??= createWorker({ aws: awsServices(), telegram, maintenanceChat: process.env.MAINTENANCE_CHAT });\n  return workerHandler(update);\n};\nexports.createWorker = createWorker;\nexports.classify = classify;\n"
+        },
+        "Environment": {
+          "Variables": {
+            "TABLE": {
+              "Ref": "Reports"
+            },
+            "BUCKET": {
+              "Ref": "Photos"
+            },
+            "TOKEN_PARAMETER": {
+              "Ref": "TelegramTokenParameter"
+            },
+            "MAINTENANCE_CHAT": {
+              "Ref": "MaintenanceChatId"
+            }
+          }
+        }
+      },
+      "DependsOn": "WorkerLogs"
+    },
+    "WorkerRetry": {
+      "Type": "AWS::Lambda::EventInvokeConfig",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Worker"
+        },
+        "Qualifier": "$LATEST",
+        "MaximumEventAgeInSeconds": 300,
+        "MaximumRetryAttempts": 2
+      }
+    },
+    "Api": {
+      "Type": "AWS::ApiGatewayV2::Api",
+      "Properties": {
+        "Name": {
+          "Ref": "AWS::StackName"
+        },
+        "ProtocolType": "HTTP"
+      }
+    },
+    "Integration": {
+      "Type": "AWS::ApiGatewayV2::Integration",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "IntegrationType": "AWS_PROXY",
+        "IntegrationUri": {
+          "Fn::GetAtt": [
+            "Bot",
+            "Arn"
+          ]
+        },
+        "PayloadFormatVersion": "2.0",
+        "TimeoutInMillis": 29000
+      }
+    },
+    "Route": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "POST /telegram",
+        "Target": {
+          "Fn::Sub": "integrations/${Integration}"
+        }
+      }
+    },
+    "HealthRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "GET /health",
+        "Target": {
+          "Fn::Sub": "integrations/${Integration}"
+        }
+      }
+    },
+    "Stage": {
+      "Type": "AWS::ApiGatewayV2::Stage",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "StageName": "$default",
+        "AutoDeploy": true,
+        "DefaultRouteSettings": {
+          "ThrottlingBurstLimit": 5,
+          "ThrottlingRateLimit": 2
+        }
+      }
+    },
+    "InvokePermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Ref": "Bot"
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/$default/POST/telegram"
+        }
+      }
+    },
+    "HealthPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Ref": "Bot"
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/$default/GET/health"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "WebhookUrl": {
+      "Value": {
+        "Fn::Sub": "${Api.ApiEndpoint}/telegram"
+      }
+    },
+    "HealthUrl": {
+      "Value": {
+        "Fn::Sub": "${Api.ApiEndpoint}/health"
+      }
+    },
+    "FunctionName": {
+      "Value": {
+        "Ref": "Bot"
+      }
+    },
+    "WorkerFunctionName": {
+      "Value": {
+        "Ref": "Worker"
+      }
+    },
+    "ReportsTable": {
+      "Value": {
+        "Ref": "Reports"
+      }
+    },
+    "PhotosBucket": {
+      "Value": {
+        "Ref": "Photos"
+      }
+    }
+  }
+}
